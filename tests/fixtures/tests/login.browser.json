@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "3.0",
+  "test": { "id": "t-login", "name": "Login - customer sees welcome", "type": "browser", "objective": "A customer can sign in and sees their email in the welcome banner", "tags": ["smoke", "auth"] },
+  "variables": [
+    { "name": "baseUrl", "type": "string", "source": "environment" },
+    { "name": "variant", "type": "string", "source": "environment" },
+    { "name": "email", "type": "string", "source": "literal", "value": "omar@blitzcreed.test" },
+    { "name": "password", "type": "credential_ref", "source": "secret" }
+  ],
+  "steps": [
+    { "id": "s1", "type": "navigate", "target": "{{baseUrl}}/?variant={{variant}}" },
+    { "id": "s2", "type": "a11y_scan", "assertion": { "kind": "a11y_violations_max", "expected": 0 } },
+    { "id": "s3", "type": "fill", "locator": { "strategy": "test_id", "value": "email", "fallbacks": [{ "strategy": "label", "value": "Email" }] }, "value": "{{email}}" },
+    { "id": "s4", "type": "fill", "locator": { "strategy": "label", "value": "Password" }, "value": "{{password}}" },
+    { "id": "s5", "type": "click", "locator": { "strategy": "test_id", "value": "submit" }, "timeoutMs": 1500 },
+    { "id": "s6", "type": "assert", "assertion": { "kind": "text", "target": { "strategy": "css", "value": "#who" }, "expected": "{{email}}" } },
+    { "id": "s7", "type": "assert", "assertion": { "kind": "hidden", "target": { "strategy": "css", "value": "#login" } } }
+  ]
+}

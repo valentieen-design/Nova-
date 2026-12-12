@@ -1,0 +1,34 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y google-chrome-stable || true
+      - run: npm test
+      - name: Integration (core-api, SMTP, MCP, orchestrator)
+        run: npm run test:integration
+      - name: Browser + API end-to-end (real Chrome)
+        run: npm run test:e2e
+      - name: Migration + tenant isolation
+        env: { PGPASSWORD: ci }
+        run: |
+          psql -h localhost -U postgres -c 'create database apex'
+          psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f database/migrations/0001_init.sql
+          psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f database/migrations/0002_v4_capabilities.sql
+          psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f tests/security/rls_isolation.sql
+          psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f tests/security/rls_v4.sql
+      - name: OpenAPI contract
+        run: pip install openapi-spec-validator && openapi-spec-validator contracts/openapi/apex.v1.yaml
+      - name: Change validation gate (impacted tests only)
+        run: node apps/cli/src/apex.ts gate tests/fixtures/gate/release.policy.json tests/fixtures/gate/metrics.json

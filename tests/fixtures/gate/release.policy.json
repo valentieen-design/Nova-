@@ -1,0 +1,5 @@
+{ "id": "release-default", "version": 3, "rules": [
+  { "id": "pass-rate", "metric": "pass_rate", "op": ">=", "threshold": 0.98, "blocking": true },
+  { "id": "a11y-critical", "metric": "a11y_critical", "op": "<=", "threshold": 0, "blocking": true },
+  { "id": "flake", "metric": "flake_rate", "op": "<=", "threshold": 0.05, "blocking": false },
+  { "id": "unreviewed-heals", "metric": "unreviewed_heals", "op": "<=", "threshold": 0, "blocking": true } ] }

@@ -1,0 +1,8 @@
+{ "edges": [
+  { "from": "src/auth/login.tsx", "to": "cmp:LoginForm", "kind": "file->component" },
+  { "from": "cmp:LoginForm", "to": "route:/", "kind": "component->route" },
+  { "from": "route:/", "to": "t-login", "kind": "route->test" },
+  { "from": "src/api/items.ts", "to": "ep:POST /api/items", "kind": "file->endpoint" },
+  { "from": "ep:POST /api/items", "to": "t-items", "kind": "endpoint->test" } ],
+  "tests": { "t-login": { "id": "t-login", "durationMs": 4000, "failRate": 0.0, "critical": true },
+             "t-items": { "id": "t-items", "durationMs": 300, "failRate": 0.0, "critical": false } } }
