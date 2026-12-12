@@ -14,7 +14,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y google-chrome-stable || true
+      - name: Chrome present (runner image ships it; fail loudly if not)
+        run: google-chrome --version
       - run: npm test
       - name: Integration (core-api, SMTP, MCP, orchestrator)
         run: npm run test:integration

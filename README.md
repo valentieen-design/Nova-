@@ -13,6 +13,7 @@ Version `4.0.0-alpha.1`. Readiness: **ALPHA, locally verified**. It is not produ
 | Browser e2e (real Chrome) | `npm run test:e2e` | 15/15 pass |
 | PostgreSQL 16 schema + RLS | migrations 0001, 0002 + `tests/security/*.sql` | 39 tables with forced RLS, cross-tenant writes blocked |
 | OpenAPI contract | `openapi-spec-validator contracts/openapi/apex.v1.yaml` | OK |
+| GitHub Actions CI | `.github/workflows/ci.yml` (ubuntu-24.04, Postgres 16 service) | All steps green on GitHub |
 
 ## Quick start
 
