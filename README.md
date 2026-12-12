@@ -53,7 +53,7 @@ Every drag action has a keyboard or button alternative (WCAG 2.2 SC 2.5.7). Ever
 | Browser e2e (real Chrome, drag-and-drop) | `npm run test:e2e` | 17/17 pass |
 | PostgreSQL 16 schema + RLS | migrations 0001–0003 + `tests/security/*.sql` | 48 tables with forced RLS; cross-tenant reads and writes blocked; agent self-approval blocked |
 | OpenAPI contract (45 paths) | `openapi-spec-validator contracts/openapi/apex.v1.yaml` | OK |
-| GitHub Actions CI | `.github/workflows/ci.yml` | v4 verified green on GitHub; see the PR for the v5 run |
+| GitHub Actions CI | `.github/workflows/ci.yml` (ubuntu-24.04, Chrome, Postgres 16) | v5 green on GitHub (run 49014240912): every step, 0 tests skipped |
 
 ## Quick start
 
