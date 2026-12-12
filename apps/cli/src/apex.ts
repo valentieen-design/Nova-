@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// apex CLI v4. Run `apex help` for the command list.
+// apex CLI v5. Run `apex help` for the command list.
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -23,6 +23,10 @@ import { correlate, fromOtlp } from "../../../engines/root-cause/src/index.ts";
 import { proposeFixes } from "../../../engines/auto-fix/src/index.ts";
 import { startChaosProxy } from "../../../engines/chaos/src/index.ts";
 import { MailboxService } from "../../../services/mailbox/src/index.ts";
+import { validateWorkflow, runWorkflow, toCi, workflowJunit, type WorkflowDefinition, type NodeHandler } from "../../../services/workflow-engine/src/index.ts";
+import { compileIntent } from "../../../engines/authoring/src/index.ts";
+import { triage, issuePayloads } from "../../../engines/flake-intel/src/index.ts";
+import { loadFromTest } from "../../../engines/performance/src/index.ts";
 import type { TestDefinition } from "../../../packages/test-schema/src/index.ts";
 
 const [, , cmd, sub, ...rest] = process.argv;
@@ -64,12 +68,12 @@ function terminalDebugger(breaks: string[]): DebugController {
   };
 }
 
-const HELP = `apex — APEX Quality Engine CLI v4
+const HELP = `apex — APEX Quality Engine CLI v5
 
   test validate <file>                         validate a DSL 3.0/4.0 test (exit 2 on issues)
   test run <file> [--env k=v] [--out dir]      run a test; live step stream, JUnit, SARIF, HTML, manifest
        [--browser chromium|firefox|webkit] [--device "iPhone 15"] [--har] [--baselines dir] [--accept-baselines]
-       [--allow-host h] [--block-private] [--retries n] [--all-rows]
+       [--allow-host h] [--block-private] [--retries n] [--all-rows] [--autonomy off|try-and-fail|try-and-pass]
   test debug <file> [--break id] [--env k=v]   live debugger: breakpoints, step, skip, retry, edit-and-continue, inspect
   plan run <plan.json> --tests <dir>           staged, parallel plan with retries, classification and gate metrics
   impact <graph.json> <changed files...>       change validation (impacted tests, risk, gaps)
@@ -87,7 +91,14 @@ const HELP = `apex — APEX Quality Engine CLI v4
   serve [--port 4100] [--key k]                control-plane API + web console
   chaos <target-url> [--latency ms] [--error-rate r] [--port p]  fault-injection proxy (non-production)
   mailbox [--port 2525]                        SMTP inbox for email / OTP journeys
-  mcp                                          MCP server on stdio`;
+  mcp [--http --port 4200]                     MCP server on stdio, or streamable HTTP (token from APEX_MCP_TOKEN)
+  workflow validate <wf.json>                  validate a workflow graph (exit 2 on issues)
+  workflow run <wf.json> [--tests dir] [--policies dir] [--approve id,id] [--input k=v] [--junit file] [--env k=v]
+                                               run a CI/CD workflow locally or in any CI system (exit 1 on failure)
+  workflow export <wf.json> --target github|gitlab|jenkins|azure|circleci|bitbucket   generate the CI pipeline file
+  author "<plain-language steps>" [--id id] [--type browser|api]   compile intent to a validated APEX test
+  triage <result.json> [--history passed,failed,...] [--project KEY]  verdict, next step and issue payloads
+  load-test <test.json> --vus n --duration ms [--flow-p95 ms] [--failure-rate r] [--env k=v]  load from a functional test`;
 
 async function main() {
   if (cmd === "test" && sub === "validate") { const r = validate(readDoc(rest[0])); out(r); process.exit(r.valid ? 0 : 2); }
@@ -103,7 +114,7 @@ async function main() {
       let r: RunResult | undefined;
       for (let a = 0; a <= Number(one("--retries", "0")); a++) {
         if (a) console.log(`  -- retry ${a}`);
-        r = await runTest(def, adapterFor(def, outDir), { env, datasetRow: row, evidenceDir: join(outDir, "evidence", def.test.id, row ? `row-${ri}` : ""), onStep: live, debug: sub === "debug" ? terminalDebugger(flag("--break")) : undefined });
+        r = await runTest(def, adapterFor(def, outDir), { env, datasetRow: row, evidenceDir: join(outDir, "evidence", def.test.id, row ? `row-${ri}` : ""), onStep: live, autonomy: one("--autonomy") as any, debug: sub === "debug" ? terminalDebugger(flag("--break")) : undefined });
         if (r.status === "passed") break;
       }
       results.push({ ...r!, datasetRow: row ? ri : undefined });
@@ -157,7 +168,48 @@ async function main() {
     console.log(`chaos proxy ${p.url} -> ${sub}`); setInterval(() => console.log(JSON.stringify(p.stats)), 10000); return;
   }
   if (cmd === "mailbox") { const m = new MailboxService(); const port = await m.listen(Number(one("--port", "2525"))); console.log(`SMTP inbox on 127.0.0.1:${port} for *@${m.domain}`); m.on("mail", (to, e) => console.log(`mail -> ${to}: ${e.subject}`)); return; }
-  if (cmd === "mcp") { (await import("../../mcp-server/src/index.ts")).startStdio(); return; }
+  if (cmd === "mcp") { const m = await import("../../mcp-server/src/index.ts");
+    if (has("--http")) { const token = process.env.APEX_MCP_TOKEN; if (!token) { console.error("Set APEX_MCP_TOKEN"); process.exit(64); }
+      const h = await m.startHttp({ port: Number(one("--port", "4200")), token }); console.error(`MCP streamable HTTP on ${h.url}`); return; }
+    m.startStdio(); return; }
+  if (cmd === "workflow" && sub === "validate") { const r = validateWorkflow(readDoc(rest[0])); out(r); process.exit(r.valid ? 0 : 2); }
+  if (cmd === "workflow" && sub === "export") { const t = one("--target", "github") as any; process.stdout.write(toCi(readDoc(rest[0]), t, { path: rest[0] })); return; }
+  if (cmd === "workflow" && sub === "run") {
+    const wf = readDoc(rest[0]) as WorkflowDefinition; const v = validateWorkflow(wf); if (!v.valid) { console.error("Workflow invalid:", v.issues); process.exit(2); }
+    const outDir = resolve(one("--out", "apex-results")!); mkdirSync(outDir, { recursive: true });
+    const testsDir = one("--tests", "apex-tests")!; const policiesDir = one("--policies", "apex-policies")!; const env = envFromArgs();
+    const findTest = (c: Record<string, any>): TestDefinition => { if (c.file) return readDoc(String(c.file));
+      try { for (const f of readdirSync(testsDir)) if (/\.(json|ya?ml)$/.test(f)) { const d = readDoc(join(testsDir, f)); if (d?.test?.id === c.testId) return d; } } catch {}
+      throw new Error(`test ${c.testId} not found in ${testsDir} (set config.file or --tests)`); };
+    const results: RunResult[] = [];
+    const runOne = async (def: TestDefinition, extra: Record<string, string> = {}) => { const r = await runTest(def, adapterFor(def, outDir), { env: { ...env, ...extra }, evidenceDir: join(outDir, "evidence", def.test.id), onStep: live }); results.push(r); return r; };
+    const passRate = () => results.length ? results.filter(r => r.status === "passed").length / results.length : 0;
+    const handlers: Partial<Record<string, NodeHandler>> = {
+      run_test: async c => { const d = findTest(c); const r = await runOne(d, c.env ?? {}); return { ok: r.status === "passed", outputs: { status: r.status, durationMs: r.durationMs }, error: r.status === "passed" ? undefined : `${d.test.id} ${r.status}` }; },
+      run_plan: async c => { const rs = await Promise.all((c.testIds ?? []).map((id: string) => runOne(findTest({ testId: id }), c.env ?? {}))); const ok = rs.filter(r => r.status === "passed").length;
+        return { ok: ok === rs.length && rs.length > 0, outputs: { passed: ok, total: rs.length }, error: ok === rs.length ? undefined : `${rs.length - ok}/${rs.length} failed` }; },
+      gate: async c => { const pol = c.policy ?? readDoc(c.policyFile ?? join(policiesDir, `${c.policyId}.json`)); const d = evaluateGate(pol, { pass_rate: passRate(), ...(c.metrics ?? {}) });
+        return { ok: d.decision !== "block", outputs: d as any, error: d.decision === "block" ? "Quality gate blocked" : undefined }; },
+      impact: async c => { const g = c.graph ?? (c.graphFile ? readDoc(c.graphFile) : undefined); if (!g) return { ok: false, error: "impact needs config.graph or config.graphFile" };
+        const a = analyseImpact(c.changedFiles ?? [], g.edges, new Map(Object.entries(g.tests)), Number(c.budgetMs ?? Infinity)); return { ok: true, outputs: { testIds: a.impacted.map(i => i.testId), uncovered: a.uncovered } }; },
+      notify: async c => { console.log(`NOTIFY [${c.channel ?? "log"}] ${c.text ?? ""}`); return { ok: true, outputs: { channel: c.channel } }; },
+    };
+    const approved = new Set((one("--approve") ?? process.env.APEX_APPROVE ?? "").split(",").map(x => x.trim()).filter(Boolean));
+    console.log(`APEX workflow ${wf.name} (${wf.nodes.length} nodes) order ${v.order.join(" -> ")}`);
+    const r = await runWorkflow(wf, { inputs: Object.fromEntries(flag("--input").map(kv => kv.split(/=(.*)/s).slice(0, 2))), handlers: handlers as any,
+      httpAllowHosts: flag("--allow-host"),
+      approvals: async id => approved.has(id) ? { approved: true, by: "cli:--approve" } : { approved: false, by: "cli", comment: `approval node ${id} needs --approve ${id} (or run it through the control plane)` },
+      onEvent: e => { if (e.type === "node.completed") console.log(`  ${icon(String((e.data as any)?.status) === "succeeded" ? "passed" : String((e.data as any)?.status))} node ${e.nodeId} ${(e.data as any)?.error ?? ""}`); } });
+    writeFileSync(one("--junit", join(outDir, "workflow-junit.xml"))!, workflowJunit(r)); writeFileSync(join(outDir, `${wf.id}.workflow.json`), JSON.stringify(r, null, 2));
+    console.log(`WORKFLOW ${r.status.toUpperCase()} ${r.durationMs}ms`); process.exit(r.status === "succeeded" ? 0 : 1);
+  }
+  if (cmd === "author") { const r = compileIntent(sub ?? "", { id: one("--id"), type: one("--type") as any }); out(r.definition); console.error(r.decisions.join("\n")); if (r.unrecognised.length) console.error("NOT UNDERSTOOD:\n" + r.unrecognised.join("\n")); process.exit(r.validation.valid && !r.unrecognised.length ? 0 : 2); }
+  if (cmd === "triage") { const res = readDoc(sub); const hist = (one("--history") ?? "").split(",").filter(Boolean) as Array<"passed" | "failed">;
+    const t = triage({ testName: res.testName ?? res.testId, steps: res.steps }, hist); out({ ...t, issue: issuePayloads(t, { project: one("--project", "QA")!, runUrl: one("--run-url", "")!, testId: res.testId }) }); return; }
+  if (cmd === "load-test") { const def = readDoc(sub) as TestDefinition; const outDir = resolve(one("--out", "apex-results")!);
+    const r = await loadFromTest(def, () => adapterFor(def, outDir), { vus: Number(one("--vus", "2")), durationMs: Number(one("--duration", "10000")), rampMs: Number(one("--ramp", "0")), env: envFromArgs() },
+      { flowP95Ms: one("--flow-p95") ? Number(one("--flow-p95")) : undefined, failureRate: one("--failure-rate") ? Number(one("--failure-rate")) : undefined });
+    out(r); process.exit(r.passedSla ? 0 : 1); }
   console.log(HELP); process.exit(cmd === "help" || cmd === undefined ? 0 : 64);
 }
 main().catch(e => { console.error(e); process.exit(1); });

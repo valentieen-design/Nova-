@@ -5,7 +5,7 @@ export interface AttemptRecord { status: "passed" | "failed" | "error"; message?
 export interface Classification { label: FailureClass; confidence: "high" | "medium" | "low"; evidence: string[] }
 
 const INFRA = /(ECONNRESET|worker lost|runner lost|browser has been closed|Target closed|OOM|out of memory|lease expired)/i;
-const ENV = /(ENOTFOUND|ECONNREFUSED|5\d\d|gateway|timeout.*navigat|certificate|DNS)/i;
+const ENV = /(ENOTFOUND|ECONNREFUSED|net::ERR_(?:CONNECTION|NAME_NOT_RESOLVED|ADDRESS|INTERNET|NETWORK|TIMED_OUT|SSL|CERT)[A-Z_]*|5\d\d|gateway|timeout.*navigat|certificate|DNS)/i;
 const TEST = /(no element history|Unresolved variable|not implemented|Invalid path|strict mode violation|Ambiguous)/i;
 
 export function classify(attempts: AttemptRecord[], history: Array<"passed" | "failed">): Classification {
@@ -51,4 +51,32 @@ export function quarantineDecision(testId: string, history: Array<"passed" | "fa
     return { action: "quarantine", entry, evidence: entry.reason };
   }
   return { action: "none", evidence: `pass rate ${(pr * 100).toFixed(0)}%, ${flips} flips` };
+}
+
+/** v5 triage verdict: the three answers a team needs from a failure, with the next step and the evidence behind it. */
+export type Verdict = "regression" | "test_issue" | "environment" | "needs_review";
+export interface Triage { verdict: Verdict; nextStep: "file_bug" | "update_test" | "retry_or_route_to_infra" | "investigate"; summary: string; classification: Classification; evidence: string[]; failingStep?: string }
+export function triage(r: { testName: string; steps: Array<{ stepId: string; type: string; status: string; message?: string; healed?: unknown }> }, history: Array<"passed" | "failed">, attempts?: AttemptRecord[]): Triage {
+  const f = r.steps.find(s => s.status === "failed" || s.status === "error");
+  const at = attempts ?? (f ? [{ status: f.status === "error" ? "error" as const : "failed" as const, message: f.message, stepId: f.stepId }] : []);
+  const c = classify(at, history);
+  const healReview = r.steps.some(s => s.healed && /review|below/i.test(s.message ?? ""));
+  const ev = [...c.evidence, ...(f ? [`First failure at ${f.stepId} (${f.type}): ${f.message ?? "no message"}`] : [])];
+  if (c.label === "environment" || c.label === "infrastructure" || c.label === "flaky")
+    return { verdict: "environment", nextStep: "retry_or_route_to_infra", summary: `${r.testName}: ${c.label} signal; nothing to change in code or test yet`, classification: c, evidence: ev, failingStep: f?.stepId };
+  if (c.label === "test_defect" || healReview || /Healing fail|locator|not found|strict mode/i.test(f?.message ?? ""))
+    return { verdict: "test_issue", nextStep: "update_test", summary: `${r.testName}: the app changed or the test is stale at ${f?.stepId}; propose a test update (auto-fix) and confirm intent`, classification: c, evidence: ev, failingStep: f?.stepId };
+  if (c.label === "app_regression" || (f?.type === "assert" && history.length >= 3))
+    return { verdict: "regression", nextStep: "file_bug", summary: `${r.testName}: behaviour changed against known-good intent at ${f?.stepId}; file a bug for the product`, classification: c, evidence: ev, failingStep: f?.stepId };
+  return { verdict: "needs_review", nextStep: "investigate", summary: `${r.testName}: insufficient signal; needs a human`, classification: c, evidence: ev, failingStep: f?.stepId };
+}
+
+/** Issue payloads (Jira REST v3 ADF and GitHub Issues) built from a triage. Never sent without a human action. */
+export function issuePayloads(t: Triage, o: { project: string; runUrl: string; testId: string; labels?: string[] }) {
+  const lines = [t.summary, "", `Verdict: ${t.verdict} (${t.classification.label}, ${t.classification.confidence} confidence)`, `Next step: ${t.nextStep}`, "", "Evidence:", ...t.evidence.map(e => `- ${e}`), "", `Run: ${o.runUrl}`];
+  return {
+    jira: { fields: { project: { key: o.project }, issuetype: { name: t.verdict === "regression" ? "Bug" : "Task" }, summary: `[APEX] ${t.summary}`.slice(0, 254), labels: ["apex", t.verdict, ...(o.labels ?? [])],
+      description: { type: "doc", version: 1, content: lines.map(l => ({ type: "paragraph", content: l ? [{ type: "text", text: l }] : [] })) } } },
+    github: { title: `[APEX] ${t.summary}`.slice(0, 250), body: lines.join("\n"), labels: ["apex", t.verdict, ...(o.labels ?? [])] },
+  };
 }

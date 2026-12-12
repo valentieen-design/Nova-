@@ -106,6 +106,9 @@ export const STEP_REGISTRY: Record<string, { family: string; modalities: Modalit
   security_scan:   { family: "security",      modalities: B,   requires: [], since: "4.0" },
   pdf_check:       { family: "pdf",           modalities: ALL, requires: ["target", "assertion"], since: "4.0" },
   screenshot:      { family: "evidence",      modalities: BM,  requires: [], since: "3.0" },
+  // APEX v5 additions (additive to DSL 4.0; documents using them declare schemaVersion "4.0")
+  db_query:        { family: "database",      modalities: ALL, requires: ["value"], since: "4.0" },
+  download:        { family: "file",          modalities: B,   requires: ["locator", "target"], since: "4.0" },
 };
 
 export const ASSERTION_KINDS = [
@@ -114,4 +117,6 @@ export const ASSERTION_KINDS = [
   // v4
   "text_contains", "text_matches", "attribute", "enabled", "disabled", "checked", "value", "header", "json_schema",
   "json_path_exists", "body_contains", "variable_equals", "visual_diff_max", "web_vital_lt", "security_findings_max", "pdf_text_contains", "pdf_page_count",
+  // v5
+  "db_row_count", "db_value", "download_name_matches", "download_min_bytes",
 ] as const;

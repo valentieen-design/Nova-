@@ -53,3 +53,35 @@ export async function loadTest(p: LoadProfile, th: LoadThresholds = {}): Promise
   if (th.minRps !== undefined && r.rps < th.minRps) breaches.push(`rps ${r.rps.toFixed(1)} < ${th.minRps}`);
   return { ...r, breaches, passed: breaches.length === 0 };
 }
+
+/** v5: reuse a functional test as a load scenario. Each virtual user replays the whole DSL test (with a fresh adapter and
+ *  optional dataset row), so assertions keep running under load. SLAs: flow duration p95, test failure rate, error rate. */
+import type { TestDefinition } from "../../../packages/test-schema/src/index.ts";
+import { runTest, type Adapter } from "../../../packages/runtime-sdk/src/index.ts";
+export interface FlowLoadOptions { vus: number; durationMs: number; rampMs?: number; env?: Record<string, string>; rows?: Array<Record<string, string>>; maxIterations?: number }
+export interface FlowSla { flowP95Ms?: number; failureRate?: number; stepP95Ms?: Record<string, number> }
+export interface FlowLoadReport { iterations: number; passed: number; failed: number; failureRate: number; flowP50: number; flowP95: number; flowP99: number; perStepP95: Record<string, number>; failures: Record<string, number>; breaches: string[]; passedSla: boolean }
+export async function loadFromTest(def: TestDefinition, makeAdapter: () => Adapter, o: FlowLoadOptions, sla: FlowSla = {}): Promise<FlowLoadReport> {
+  const durs: number[] = []; const steps = new Map<string, number[]>(); const failures: Record<string, number> = {}; let passed = 0, failed = 0, it = 0;
+  const t0 = performance.now(); const end = t0 + o.durationMs;
+  const vu = async (i: number) => {
+    const start = t0 + ((o.rampMs ?? 0) * i) / Math.max(1, o.vus); while (performance.now() < start) await new Promise(r => setTimeout(r, 5));
+    while (performance.now() < end && it < (o.maxIterations ?? Infinity)) {
+      const row = o.rows?.length ? o.rows[it % o.rows.length] : undefined; it++;
+      const r = await runTest(def, makeAdapter(), { env: o.env, datasetRow: row, runNamespace: `load-${i}-${it}` });
+      durs.push(r.durationMs);
+      for (const s of r.steps) if (s.status === "passed") (steps.get(s.stepId) ?? steps.set(s.stepId, []).get(s.stepId)!).push(s.durationMs);
+      if (r.status === "passed") passed++; else { failed++; const f = r.steps.find(s => s.status === "failed" || s.status === "error"); const k = `${f?.stepId ?? "?"}: ${(f?.message ?? r.status).slice(0, 80)}`; failures[k] = (failures[k] ?? 0) + 1; }
+    }
+  };
+  await Promise.all(Array.from({ length: o.vus }, (_, i) => vu(i)));
+  const s = [...durs].sort((a, b) => a - b);
+  const perStepP95 = Object.fromEntries([...steps].map(([k, v]) => [k, +percentile(v.sort((a, b) => a - b), 95).toFixed(1)]));
+  const n = passed + failed; const failureRate = n ? failed / n : 1;
+  const breaches: string[] = [];
+  if (sla.flowP95Ms !== undefined && percentile(s, 95) > sla.flowP95Ms) breaches.push(`flow p95 ${percentile(s, 95).toFixed(0)}ms > ${sla.flowP95Ms}ms`);
+  if (sla.failureRate !== undefined && failureRate > sla.failureRate) breaches.push(`test failure rate ${(failureRate * 100).toFixed(1)}% > ${(sla.failureRate * 100).toFixed(1)}%`);
+  for (const [k, lim] of Object.entries(sla.stepP95Ms ?? {})) if ((perStepP95[k] ?? Infinity) > lim) breaches.push(`step ${k} p95 ${perStepP95[k] ?? "n/a"}ms > ${lim}ms`);
+  if (n === 0) breaches.push("no iterations completed");
+  return { iterations: n, passed, failed, failureRate, flowP50: percentile(s, 50), flowP95: percentile(s, 95), flowP99: percentile(s, 99), perStepP95, failures, breaches, passedSla: breaches.length === 0 };
+}

@@ -17,9 +17,10 @@ jobs:
       - name: Chrome present (runner image ships it; fail loudly if not)
         run: google-chrome --version
       - run: npm test
-      - name: Integration (core-api, SMTP, MCP, orchestrator)
+      - name: Integration (core-api, workflows, webhooks, SMTP, MCP stdio+HTTP, db_query on PostgreSQL, CLI)
+        env: { APEX_TEST_PG_URL: "postgres://postgres:ci@localhost:5432/postgres" }
         run: npm run test:integration
-      - name: Browser + API end-to-end (real Chrome)
+      - name: Browser + API end-to-end (real Chrome, drag-and-drop builders)
         run: npm run test:e2e
       - name: Migration + tenant isolation
         env: { PGPASSWORD: ci }
@@ -27,8 +28,10 @@ jobs:
           psql -h localhost -U postgres -c 'create database apex'
           psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f database/migrations/0001_init.sql
           psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f database/migrations/0002_v4_capabilities.sql
+          psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f database/migrations/0003_v5_workflows.sql
           psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f tests/security/rls_isolation.sql
           psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f tests/security/rls_v4.sql
+          psql -h localhost -U postgres -d apex -v ON_ERROR_STOP=1 -f tests/security/rls_v5.sql
       - name: OpenAPI contract
         run: pip install openapi-spec-validator && openapi-spec-validator contracts/openapi/apex.v1.yaml
       - name: Change validation gate (impacted tests only)

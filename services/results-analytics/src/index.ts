@@ -30,3 +30,22 @@ export function releaseCoverage(scope: string[], runs: StoredRun[]): { covered: 
   const missing = scope.filter(t => !latest.has(t));
   return { covered: scope.length - missing.length, passed: scope.filter(t => latest.get(t)?.result.status === "passed").length, total: scope.length, missing };
 }
+
+/** v5 composite quality score per test, with every component and formula exposed.
+ *  passRate = passed / runs; stability = 1 - flips / (runs - 1); reliability = 1 - (error + healed-without-review) / runs.
+ *  score = round(100 * (0.5 passRate + 0.3 stability + 0.2 reliability)). Status: healthy >= 85, watch >= 60, else at_risk. */
+export interface QualityScore { testId: string; runs: number; passRate: number; stability: number; reliability: number; score: number; status: "healthy" | "watch" | "at_risk" | "insufficient_data"; formula: string }
+export function qualityScores(runs: StoredRun[], minRuns = 3): QualityScore[] {
+  const by = new Map<string, StoredRun[]>(); for (const r of runs) (by.get(r.testId) ?? by.set(r.testId, []).get(r.testId)!).push(r);
+  const formula = "100*(0.5*passRate + 0.3*stability + 0.2*reliability)";
+  return [...by.entries()].map(([testId, rs]) => {
+    const s = rs.sort((a, b) => a.at.localeCompare(b.at)).map(r => r.result);
+    const n = s.length; const pass = s.filter(r => r.status === "passed").length;
+    const flips = s.slice(1).filter((r, i) => (r.status === "passed") !== (s[i].status === "passed")).length;
+    const unreliable = s.filter(r => r.status === "error" || r.steps.some(x => x.healed)).length;
+    const passRate = pass / n, stability = n > 1 ? 1 - flips / (n - 1) : 1, reliability = 1 - unreliable / n;
+    const score = Math.round(100 * (0.5 * passRate + 0.3 * stability + 0.2 * reliability));
+    const status = n < minRuns ? "insufficient_data" : score >= 85 ? "healthy" : score >= 60 ? "watch" : "at_risk";
+    return { testId, runs: n, passRate: +passRate.toFixed(3), stability: +stability.toFixed(3), reliability: +reliability.toFixed(3), score, status, formula } as QualityScore;
+  }).sort((a, b) => a.score - b.score);
+}

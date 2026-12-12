@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: APEX Quality Engine API
-  version: 1.1.0-alpha.1 (APEX v4)
+  version: 1.2.0-alpha.1 (APEX v5)
   description: Public REST API. All create/run/trigger operations accept Idempotency-Key. Every response carries X-Correlation-Id.
 servers:
   - url: https://api.apex.example/v1
@@ -17,6 +17,8 @@ tags:
   - name: agent
   - name: quality
   - name: governance
+  - name: workflows
+  - name: authoring
 paths:
   /workspaces:
     get:
@@ -238,6 +240,213 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { type: object, properties: { id: { type: string }, secret: { type: string }, scopes: { type: array, items: { type: string } } } } } } }
         default: { $ref: '#/components/responses/Error' }
+  /catalog:
+    get:
+      tags: [authoring]
+      operationId: getCatalog
+      description: Step registry, assertion kinds and workflow node kinds. Drives the visual builders' palettes.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows:
+    get:
+      tags: [workflows]
+      operationId: listWorkflows
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [workflows]
+      operationId: saveWorkflow
+      description: Creates or versions a workflow. When it has a webhook trigger, the signing secret is returned once.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowDefinition' } } } }
+      responses:
+        '200': { description: New version, content: { application/json: { schema: { type: object } } } }
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+        '422': { description: Invalid graph, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/validate:
+    post:
+      tags: [workflows]
+      operationId: validateWorkflow
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowDefinition' } } } }
+      responses:
+        '200': { description: Report, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowValidation' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/{workflowId}:
+    get:
+      tags: [workflows]
+      operationId: getWorkflow
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/{workflowId}/export:
+    get:
+      tags: [workflows]
+      operationId: exportWorkflowCi
+      description: The workflow as a CI pipeline file that runs it with the APEX CLI.
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }, { name: target, in: query, schema: { type: string, enum: [github, gitlab, jenkins, azure, circleci, bitbucket], default: github } }]
+      responses:
+        '200': { description: Pipeline file, content: { text/plain: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/{workflowId}/runs:
+    post:
+      tags: [workflows]
+      operationId: runWorkflow
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: false, content: { application/json: { schema: { type: object, properties: { inputs: { type: object } } } } } }
+      responses:
+        '202': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs:
+    get:
+      tags: [workflows]
+      operationId: listWorkflowRuns
+      parameters: [{ name: workflowId, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/WorkflowRun' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}:
+    get:
+      tags: [workflows]
+      operationId: getWorkflowRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/events:
+    get:
+      tags: [workflows]
+      operationId: streamWorkflowRunEvents
+      description: Server-sent events (workflow.started, node.started, node.retry, node.waiting_approval, node.completed, workflow.completed); resumable with Last-Event-ID.
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: Event stream, content: { text/event-stream: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/junit:
+    get:
+      tags: [workflows]
+      operationId: getWorkflowRunJunit
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: JUnit XML, content: { application/xml: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/cancel:
+    post:
+      tags: [workflows]
+      operationId: cancelWorkflowRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '202': { description: Cancellation requested, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/approvals/{nodeId}:
+    post:
+      tags: [workflows]
+      operationId: decideWorkflowApproval
+      description: Requires the approve scope. The key that started the run cannot approve it unless it is an admin key (separation of duties).
+      parameters: [{ $ref: '#/components/parameters/RunId' }, { name: nodeId, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [approve], properties: { approve: { type: boolean }, comment: { type: string } } } } } }
+      responses:
+        '200': { description: Decided, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /hooks/workflows/{workflowId}:
+    post:
+      tags: [workflows]
+      operationId: triggerWorkflowWebhook
+      description: Inbound trigger without an API key. Header X-Apex-Signature is t=<unix>,v1=<hex HMAC-SHA256 of "t.body">; 300 s replay window; 1 MB limit. Unknown workflows return 401 like bad signatures.
+      security: []
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }, { name: X-Apex-Signature, in: header, required: true, schema: { type: string } }]
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '202': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /authoring/compile:
+    post:
+      tags: [authoring]
+      operationId: compileIntent
+      description: Deterministic plain-language to APEX test compilation, with decisions and lines not understood.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string }, id: { type: string }, name: { type: string }, type: { type: string, enum: [browser, api] } } } } } }
+      responses:
+        '200': { description: Compiled, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /runs/{runId}/triage:
+    get:
+      tags: [intelligence]
+      operationId: triageRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }, { name: project, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: 'Verdict, next step, evidence and Jira/GitHub issue payloads', content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /analytics/quality-scores:
+    get:
+      tags: [quality]
+      operationId: qualityScores
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /requirements:
+    get:
+      tags: [quality]
+      operationId: listRequirements
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [quality]
+      operationId: createRequirement
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [id, title], properties: { id: { type: string }, title: { type: string }, source: { type: string }, priority: { type: string, enum: [high, medium, low] } } } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /traceability:
+    get:
+      tags: [quality]
+      operationId: traceabilityMatrix
+      responses:
+        '200': { description: 'Requirement rows (verified, failing, not_run, uncovered) and coverage', content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /guardrails:
+    get:
+      tags: [governance]
+      operationId: getGuardrails
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [governance]
+      operationId: putGuardrails
+      description: Admin only. Most specific rule wins; block wins ties; unmatched actions need approval.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rules], properties: { rules: { type: array, items: { type: object, required: [action, decision], properties: { action: { type: string }, decision: { type: string, enum: [allow, approval, block] }, scope: { type: object }, reason: { type: string } } } } } } } } }
+      responses:
+        '200': { description: Stored, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /agent-actions:
+    get:
+      tags: [agent]
+      operationId: listAgentActions
+      parameters: [{ name: status, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [agent]
+      operationId: submitAgentAction
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action, agentId], properties: { action: { type: string }, agentId: { type: string }, summary: { type: string }, environment: { type: string }, payload: { type: object } } } } } }
+      responses:
+        '200': { description: Allowed and executed, content: { application/json: { schema: { type: object } } } }
+        '202': { description: Queued for human approval, content: { application/json: { schema: { type: object } } } }
+        '403': { description: Blocked by guardrails, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /agent-actions/{actionId}/{decision}:
+    post:
+      tags: [agent]
+      operationId: decideAgentAction
+      description: Requires the approve scope; the requesting agent can never approve its own action.
+      parameters: [{ name: actionId, in: path, required: true, schema: { type: string } }, { name: decision, in: path, required: true, schema: { type: string, enum: [approve, reject] } }]
+      responses:
+        '200': { description: Decided, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     oauth2:
@@ -252,6 +461,7 @@ components:
     RunId: { name: runId, in: path, required: true, schema: { type: string } }
     HealId: { name: healId, in: path, required: true, schema: { type: string } }
     PolicyId: { name: policyId, in: path, required: true, schema: { type: string } }
+    WorkflowId: { name: workflowId, in: path, required: true, schema: { type: string } }
   responses:
     Error: { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
     Validation: { description: Invalid definition, content: { application/json: { schema: { $ref: '#/components/schemas/ValidationReport' } } } }
@@ -333,3 +543,25 @@ components:
     GateRule: { type: object, required: [id, metric, op, threshold, blocking], properties: { id: { type: string }, metric: { type: string }, op: { type: string, enum: ['<=', '>=', '=='] }, threshold: { type: number }, blocking: { type: boolean } } }
     Finding: { type: object, properties: { kind: { type: string, enum: [a11y, security, visual, performance] }, ruleId: { type: string }, severity: { type: string, enum: [critical, serious, moderate, minor, info] }, message: { type: string }, target: { type: string }, stepId: { type: string }, runId: { type: string } } }
     PatchSet: { type: object, properties: { testId: { type: string }, baseHash: { type: string }, proposedHash: { type: string }, requiresApproval: { const: true }, diff: { type: string }, proposals: { type: array, items: { type: object } }, proposedDefinition: { type: object } } }
+    WorkflowDefinition:
+      type: object
+      required: [schemaVersion, id, name, triggers, nodes, edges]
+      properties:
+        schemaVersion: { const: '1.0' }
+        id: { type: string }
+        name: { type: string }
+        concurrency: { type: integer, minimum: 1, maximum: 64 }
+        triggers: { type: array, items: { type: object, required: [type], properties: { type: { type: string, enum: [manual, schedule, webhook, push, pull_request] }, cron: { type: string }, branches: { type: array, items: { type: string } } } } }
+        nodes: { type: array, maxItems: 200, items: { type: object, required: [id, kind], properties: { id: { type: string }, kind: { type: string, enum: [run_test, run_plan, impact, gate, approval, notify, http, condition, delay, set] }, label: { type: string }, config: { type: object }, retries: { type: integer, minimum: 0, maximum: 5 }, timeoutMs: { type: integer }, continueOnError: { type: boolean }, x: { type: number }, y: { type: number } } } }
+        edges: { type: array, items: { type: object, required: [from, to], properties: { from: { type: string }, to: { type: string }, when: { type: string, enum: [success, failure, always] } } } }
+    WorkflowValidation: { type: object, properties: { valid: { type: boolean }, order: { type: array, items: { type: string } }, issues: { type: array, items: { type: object, properties: { code: { type: string }, message: { type: string }, nodeId: { type: string } } } } } }
+    WorkflowRun:
+      type: object
+      properties:
+        id: { type: string }
+        workflowId: { type: string }
+        version: { type: integer }
+        status: { type: string, enum: [running, succeeded, failed, cancelled] }
+        trigger: { type: string }
+        nodes: { type: object, additionalProperties: { type: object } }
+        pendingApprovals: { type: array, items: { type: object, properties: { nodeId: { type: string }, message: { type: string } } } }

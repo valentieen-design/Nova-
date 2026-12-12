@@ -45,7 +45,11 @@ export interface DebugController { breakpoints?: string[]; pauseOnFailure?: bool
 export interface RunOptions {
   env?: Record<string, string>; evidenceDir?: string; onStep?: (r: StepResult) => void;
   debug?: DebugController; flows?: FlowDefinition[]; mailbox?: Mailbox; signal?: AbortSignal; runNamespace?: string; datasetRow?: Record<string, string>;
+  autonomy?: "off" | "try-and-fail" | "try-and-pass";   // v5 recovery autonomy (default try-and-pass)
+  waitModel?: WaitModel;                                  // v5 learned waits from historical step durations
 }
+export interface WaitModel { timeoutFor(key: string): number | undefined; record(key: string, ms: number): void }
+const WAIT_STEPS = new Set(["navigate", "click", "fill", "wait_for", "wait_not_present", "select", "check", "hover", "double_click", "extract_text"]);
 
 export function interpolate(s: string | undefined, vars: Record<string, string>): string | undefined {
   if (s === undefined) return s;
@@ -121,14 +125,39 @@ export async function runTest(input: TestDefinition, adapter: Adapter, opts: Run
         ctx.vars[s.target! + "_subject"] = msg.subject;
         return { ...base, status: "passed", durationMs: Date.now() - st, evidence: [], message: ctx.redactor.redact(`email "${msg.subject}" received`) };
       }
+      if (s.type === "db_query") {
+        // Built-in so every modality can verify the system of record. Connection comes from a (secret) variable.
+        const connVar = String(s.options?.connection ?? "dbUrl"); const conn = ctx.vars[connVar];
+        if (!conn) throw new Error(`db_query needs variable '${connVar}' (declare it as a secret)`);
+        ctx.redactor.track(conn);
+        const { pgQuery } = await import("../../../engines/database/src/index.ts");
+        const params = ((s.options?.params as string[] | undefined) ?? []).map(p => interpolate(String(p), ctx.vars));
+        const r = await pgQuery(conn, s.value!, params, { allowWrite: !!s.options?.allowWrite, timeoutMs: s.timeoutMs });
+        for (const e of s.extract ?? []) { const v = r.rows[0]?.[e.path]; ctx.vars[e.name] = v == null ? "" : String(v); if (e.secret) ctx.redactor.track(ctx.vars[e.name]); }
+        let status: "passed" | "failed" = "passed"; let msg = `${r.rowCount} row(s) in ${r.ms.toFixed(0)} ms`;
+        const a = s.assertion;
+        if (a?.kind === "db_row_count") { const passed = r.rowCount === Number(a.expected); ctx.assertions.push({ stepId: s.id, kind: a.kind, passed, message: `rows=${r.rowCount}`, mandatory: s.severity !== "minor" }); if (!passed) status = "failed"; msg = `rows=${r.rowCount} expected ${a.expected}`; }
+        if (a?.kind === "db_value") { const actual = r.rows[0]?.[a.path ?? ""]; const exp = interpolate(String(a.expected), ctx.vars); const passed = String(actual) === exp; ctx.assertions.push({ stepId: s.id, kind: a.kind, passed, message: ctx.redactor.redact(`${a.path}=${actual}`), mandatory: s.severity !== "minor" }); if (!passed) status = "failed"; msg = ctx.redactor.redact(`${a.path}=${actual} expected ${exp}`); }
+        return { ...base, status, durationMs: Date.now() - st, evidence: [], message: msg, data: { rowCount: r.rowCount, fields: r.fields } };
+      }
       if (s.type === "assert" && s.assertion?.kind === "variable_equals") {
         const actual = ctx.vars[s.assertion.path ?? ""]; const exp = interpolate(String(s.assertion.expected), ctx.vars);
         const passed = actual === exp;
         ctx.assertions.push({ stepId: s.id, kind: "variable_equals", passed, message: ctx.redactor.redact(`${s.assertion.path}=${actual}`), mandatory: s.severity !== "minor" });
         return { ...base, status: passed ? "passed" : "failed", durationMs: 0, evidence: [], message: ctx.redactor.redact(`${s.assertion.path}=${actual}`) };
       }
-      const r = await adapter.exec(s, ctx);
-      return { ...base, durationMs: Date.now() - st, ...r, message: r.message && ctx.redactor.redact(r.message) };
+      // v5 recovery autonomy: off = only author-declared fallbacks (no fingerprint healing); try-and-fail = heal to gather evidence,
+      // but fail the step so a human reviews; try-and-pass = heal within policy thresholds (default).
+      const autonomy = opts.autonomy ?? "try-and-pass";
+      const learned = opts.waitModel && s.timeoutMs === undefined && WAIT_STEPS.has(s.type) ? opts.waitModel.timeoutFor(`${def.test.id}:${s.id}`) : undefined;
+      const execStep = { ...s, ...(autonomy === "off" && s.healing !== "strict" ? { healing: "strict" as const } : {}), ...(learned ? { timeoutMs: learned } : {}) };
+      const r = await adapter.exec(execStep, ctx);
+      const dur = Date.now() - st;
+      if (r.status === "passed") opts.waitModel?.record(`${def.test.id}:${s.id}`, dur);
+      const fp = (r.healed as any)?.via === "fingerprint";
+      if (autonomy === "try-and-fail" && fp && r.status === "passed")
+        return { ...base, durationMs: dur, ...r, status: "failed", message: "Recovered via healing, but recovery autonomy is try-and-fail: failing so the change is reviewed" };
+      return { ...base, durationMs: dur, ...r, message: r.message && ctx.redactor.redact(r.message), ...(learned ? { data: { ...(r.data as object ?? {}), learnedTimeoutMs: learned } } : {}) };
     } catch (err: any) {
       if (err instanceof Aborted) throw err;
       return { ...base, status: "error", durationMs: Date.now() - st, message: ctx.redactor.redact(String(err?.message ?? err)), evidence: [] };

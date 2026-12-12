@@ -2,7 +2,8 @@
 // for policy-gated healing on failure (element history -> candidate scoring -> decision). Adds frames, tabs, network
 // mocking, HAR, device emulation, axe-core accessibility, visual baselines, web vitals, passive DAST and PDF checks.
 import { chromium, firefox, webkit, devices, type Browser, type BrowserContext, type Page, type Locator, type FrameLocator } from "playwright-core";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import type { StepDefinition, LocatorSpec } from "../../../../packages/test-schema/src/index.ts";
 import { interpolate, interpolateDeep, type Adapter, type ExecContext, type Inspection, type Finding } from "../../../../packages/runtime-sdk/src/index.ts";
@@ -169,6 +170,19 @@ export class BrowserAdapter implements Adapter {
         const v = await pg.evaluate(new Function(`return (async () => { ${interpolate(step.script, ctx.vars)} })()`) as any);
         if (step.target) ctx.vars[step.target] = typeof v === "string" ? v : JSON.stringify(v);
         return ok({ message: `evaluate -> ${String(ctx.vars[step.target ?? ""] ?? v).slice(0, 80)}` });
+      }
+      case "download": {
+        // Click something that downloads a file; save it as evidence; assert on its name and size.
+        const { loc } = await this.find(step, pg, t);
+        const [dl] = await Promise.all([pg.waitForEvent("download", { timeout: t }), loc.first().click({ timeout: t })]);
+        const dir = ctx.evidenceDir ?? join(tmpdir(), "apex-downloads"); mkdirSync(dir, { recursive: true });
+        const name = dl.suggestedFilename(); const path = join(dir, `${step.id.replace(/[^\w.-]/g, "_")}-${name.replace(/[^\w.-]/g, "_")}`);
+        await dl.saveAs(path); const bytes = statSync(path).size; evidence.push(path);
+        ctx.vars[step.target!] = path; ctx.vars[step.target! + "_name"] = name;
+        const a = step.assertion;
+        if (a?.kind === "download_name_matches") return assertRecord(a.kind, new RegExp(String(a.expected)).test(name), `download ${name} (${bytes} B)`);
+        if (a?.kind === "download_min_bytes") return assertRecord(a.kind, bytes >= Number(a.expected), `download ${name} ${bytes} B >= ${a.expected}`);
+        return ok({ message: `download ${name} (${bytes} B)` });
       }
       case "click": case "fill": case "double_click": case "hover": case "select": case "check": case "uncheck": case "upload": case "scroll_to": case "extract_text": case "drag_to": {
         const { loc, healed } = await this.find(step, pg, t);

@@ -70,7 +70,7 @@ export function validate(def: TestDefinition, opts: { flows?: FlowDefinition[] }
       if (s.type === "mock_route" && s.mock && !s.mock.urlPattern) issues.push({ stepId: s.id, code: "MISSING_FIELD", message: "mock_route requires mock.urlPattern" });
       // variable references must be declared or produced by an earlier extract/set_variable
       const text = JSON.stringify({ t: s.target, v: s.value, r: s.request, a: s.assertion?.expected, sc: s.script, p: s.params });
-      const produces = ["set_variable", "extract_text", "totp", "generate_data", "email_wait", "evaluate"].includes(s.type);
+      const produces = ["set_variable", "extract_text", "totp", "generate_data", "email_wait", "evaluate", "download"].includes(s.type);
       for (const m of text.matchAll(VAR_REF)) if (!scope.has(m[1]) && !(produces && s.target === m[1] && s.type !== "set_variable")) issues.push({ stepId: s.id, code: "UNDECLARED_VAR", message: `Variable '${m[1]}' is not declared` });
       for (const e of s.extract ?? []) scope.add(e.name);
       if (produces && s.target) scope.add(s.target);

@@ -1,4 +1,5 @@
 // APEX web console. Vanilla ES module, no build step, CSP-safe (no inline handlers). Data via /v1 with X-Api-Key.
+import { testBuilder, workflowBuilder } from "./builders.js";
 const $ = (s, r = document) => r.querySelector(s);
 const main = () => $("#main");
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -116,11 +117,58 @@ function onEvent(ev) {
   if (ev.type === "run.completed") { $("#rstate").innerHTML = pill(ev.data.status); if (ev.data.classification) $("#cls").innerHTML = `<div class="card"><h2>Failure classification</h2><p>${pill(ev.data.classification.label)} confidence ${esc(ev.data.classification.confidence)}</p><ul>${ev.data.classification.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul></div>`; }
 }
 
+let catalog;
+const getCatalog = async () => (catalog ??= await api("/catalog"));
+const ago = iso => iso ? new Date(iso).toLocaleString() : "-";
+Object.assign(views, {
+  async builder(arg) {
+    setTitle("Test builder");
+    let initial; if (arg) { const t = await api(`/tests/${encodeURIComponent(decodeURIComponent(arg))}`); initial = structuredClone(t.latest.definition); }
+    return testBuilder(api, await getCatalog(), initial);
+  },
+  async workflows() {
+    const [w, r] = await Promise.all([api("/workflows"), api("/workflow-runs")]); setTitle("Workflows");
+    return `<h1>Workflows</h1><p class="muted">Visual CI/CD quality pipelines: tests, gates, approvals, HTTP deploy hooks and notifications, triggered manually, on a schedule, by signed webhook or from any CI system.</p>
+    <p><a class="btn" href="#/workflow">New workflow</a></p>
+    <table><thead><tr><th>Workflow</th><th>Version</th><th>Nodes</th><th>Triggers</th><th>Updated</th></tr></thead><tbody>
+    ${w.items.map(x => `<tr><td><a href="#/workflow/${esc(x.id)}">${esc(x.name)}</a> <code>${esc(x.id)}</code></td><td>v${x.version}</td><td>${x.nodes}</td><td>${x.triggers.map(t => pill(t)).join(" ")}</td><td>${ago(x.updatedAt)}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">No workflows yet. Build one visually.</td></tr>'}</tbody></table>
+    <h2>Recent workflow runs</h2><table><thead><tr><th>Run</th><th>Workflow</th><th>Status</th><th>Trigger</th><th>Waiting for approval</th><th>Started</th></tr></thead><tbody>
+    ${r.items.map(x => `<tr><td><code>${esc(x.id)}</code></td><td><a href="#/workflow/${esc(x.workflowId)}">${esc(x.workflowId)}</a> v${x.version}</td><td>${pill(x.status)}</td><td>${esc(x.trigger)}</td><td>${x.pendingApprovals.map(p => `<button class="secondary" data-wfapprove="${esc(x.id)}" data-node="${esc(p.nodeId)}">Approve ${esc(p.nodeId)}</button>`).join(" ") || "-"}</td><td>${ago(x.createdAt)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No runs yet.</td></tr>'}</tbody></table>`;
+  },
+  async workflow(arg) {
+    setTitle("Workflow builder");
+    let initial; if (arg) initial = (await api(`/workflows/${encodeURIComponent(arg)}`)).definition;
+    return workflowBuilder(api, await getCatalog(), initial && structuredClone(initial));
+  },
+  async quality() {
+    const q = await api("/analytics/quality-scores"); setTitle("Quality scores");
+    return `<h1>Test quality scores</h1><p class="muted">Score = 100 × (0.5 pass rate + 0.3 stability + 0.2 first-attempt reliability). A test needs at least 3 runs to be scored.</p>
+    <table><thead><tr><th>Test</th><th>Score</th><th>Status</th><th>Runs</th><th>Pass rate</th><th>Stability</th><th>Reliability</th></tr></thead><tbody>
+    ${q.items.map(x => `<tr><td><code>${esc(x.testId)}</code></td><td>${x.score ?? "-"}</td><td>${pill(x.status)}</td><td>${x.runs}</td><td>${x.passRate != null ? (x.passRate * 100).toFixed(0) + "%" : "-"}</td><td>${x.stability ?? "-"}</td><td>${x.reliability ?? "-"}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">No runs yet.</td></tr>'}</tbody></table>`;
+  },
+  async traceability() {
+    const t = await api("/traceability"); setTitle("Traceability");
+    return `<h1>Requirements traceability</h1>
+    <div class="kpis"><div class="kpi"><div class="l">Requirements</div><div class="v">${t.coverage.total}</div></div><div class="kpi"><div class="l">Covered by a test</div><div class="v">${t.coverage.covered}</div></div><div class="kpi"><div class="l">Verified (latest run passed)</div><div class="v">${t.coverage.verified}</div></div></div>
+    <form id="reqform" class="card row" aria-label="Add requirement"><label for="req-id">Id</label><input id="req-id" required placeholder="REQ-12"><label for="req-title">Title</label><input id="req-title" required class="wide"><label for="req-src">Source</label><input id="req-src" placeholder="jira:PAY-12"><button>Add requirement</button></form>
+    <p class="muted">Link a test to a requirement by listing the id in the test's <code>test.requirements</code> array.</p>
+    <table><thead><tr><th>Requirement</th><th>Status</th><th>Tests (latest result)</th></tr></thead><tbody>
+    ${t.rows.map(r => `<tr><td><code>${esc(r.requirement.id)}</code> ${esc(r.requirement.title)}</td><td>${pill(r.status)}</td><td>${r.tests.map(x => `<code>${esc(x.testId)}</code> ${pill(x.lastStatus)}`).join(" ") || "-"}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">No requirements yet.</td></tr>'}</tbody></table>`;
+  },
+  async agents() {
+    const [g, a] = await Promise.all([api("/guardrails"), api("/agent-actions")]); setTitle("Agent guardrails");
+    return `<h1>AI agent guardrails</h1><p class="muted">Every action an AI agent (MCP client, IDE agent, autonomous fixer) takes goes through this policy. The most specific rule wins; on a tie <em>block</em> wins; anything unmatched needs human approval. An agent can never approve its own action.</p>
+    <table><thead><tr><th>Action</th><th>Environment</th><th>Decision</th><th>Reason</th></tr></thead><tbody>${g.rules.map(r => `<tr><td><code>${esc(r.action)}</code></td><td>${esc(r.scope?.environment ?? "any")}</td><td>${pill(r.decision)}</td><td>${esc(r.reason ?? "")}</td></tr>`).join("")}</tbody></table>
+    <h2>Agent action queue</h2><table><thead><tr><th>Action</th><th>Agent</th><th>Status</th><th>Reason</th><th>Decide</th></tr></thead><tbody>
+    ${a.items.map(p => `<tr><td><code>${esc(p.request.action)}</code> ${esc(p.request.summary ?? "")}</td><td>${esc(p.request.agentId)}</td><td>${pill(p.status)}</td><td>${esc(p.reason)}</td><td>${p.status === "pending" ? `<button data-agent="${esc(p.id)}" data-decision="approve">Approve</button> <button class="secondary" data-agent="${esc(p.id)}" data-decision="reject">Reject</button>` : "-"}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">No agent actions yet.</td></tr>'}</tbody></table>`;
+  },
+});
+
 async function route() {
   const [, view = "dashboard", arg] = location.hash.split("/");
   document.querySelectorAll("[data-nav]").forEach(a => a.dataset.nav === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (!KEY) return;
-  try { main().innerHTML = await (views[view] || views.dashboard)(arg); focusMain(); }
+  try { const out = await (views[view] || views.dashboard)(arg); if (typeof out === "string") main().innerHTML = out; else { main().innerHTML = out.html; out.mount(); } focusMain(); }
   catch (e) { main().innerHTML = `<h1>Error</h1><p role="alert">${esc(e.message)}</p>`; }
 }
 
@@ -128,6 +176,8 @@ document.addEventListener("click", async e => {
   const t = e.target.closest("button"); if (!t) return;
   try {
     if (t.dataset.run) { const env = JSON.parse($("#runenv").value || "{}"); const r = await api(`/tests/${t.dataset.run}/runs`, { method: "POST", body: JSON.stringify({ env }), headers: { "idempotency-key": crypto.randomUUID() } }); location.hash = `#/run/${r.id}`; }
+    if (t.dataset.wfapprove) { await api(`/workflow-runs/${t.dataset.wfapprove}/approvals/${t.dataset.node}`, { method: "POST", body: JSON.stringify({ approve: true }) }); route(); }
+    if (t.dataset.agent) { await api(`/agent-actions/${t.dataset.agent}/${t.dataset.decision}`, { method: "POST" }); route(); }
     if (t.dataset.heal) { await api(`/heals/${t.dataset.heal}/${t.dataset.decision}`, { method: "POST" }); route(); }
     if (t.id === "cancel") { await api(`/runs/${t.dataset.id}/cancel`, { method: "POST" }); }
     if (t.id === "autofix") { const p = await api(`/runs/${t.dataset.id}/auto-fix`, { method: "POST" }); $("#fixout").innerHTML = `<div class="card"><h2>Proposed patch (${p.proposals.length} change${p.proposals.length === 1 ? "" : "s"}, requires approval)</h2><pre>${esc(p.diff)}</pre></div>`; }
@@ -149,6 +199,11 @@ document.addEventListener("click", async e => {
   }
 });
 
+document.addEventListener("submit", async e => {
+  if (e.target.id !== "reqform") return; e.preventDefault();
+  try { await api("/requirements", { method: "POST", body: JSON.stringify({ id: $("#req-id").value.trim(), title: $("#req-title").value.trim(), source: $("#req-src").value.trim() || undefined }) }); route(); }
+  catch (err) { e.target.insertAdjacentHTML("beforeend", ` <span role="alert" class="pill failed">${esc(err.message)}</span>`); }
+});
 $("#keyform")?.addEventListener("submit", async e => {
   e.preventDefault(); KEY = $("#apikey").value.trim(); sessionStorage.setItem("apexKey", KEY);
   try { await api("/tests"); $("#conn").textContent = "Connected"; route(); } catch (err) { $("#conn").textContent = "Rejected: " + err.message; }

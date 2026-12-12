@@ -33,6 +33,7 @@ const shop = (a11yBad: boolean, secure = false) => html("APEX Fixture Store", `
 <p id="summary" data-testid="summary">Basket empty</p>
 <p id="prices" data-testid="prices">Loading prices…</p>
 <a id="help" href="/help" target="_blank">Help centre</a>
+<a id="invoice" href="/report.pdf" download="invoice.pdf">Download invoice</a>
 <iframe id="pay" title="Payment" src="/frame${secure ? "?secure=1" : ""}"></iframe>
 ${a11yBad ? '<img src="/logo.png"><button></button><input id="nolabel">' : ""}
 <script>
