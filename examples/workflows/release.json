@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "id": "release",
+  "name": "Release quality pipeline (example)",
+  "triggers": [{ "type": "push", "branches": ["main"] }, { "type": "pull_request" }, { "type": "schedule", "cron": "0 6 * * 1-5" }],
+  "nodes": [
+    { "id": "prepare", "kind": "set", "label": "Prepare", "config": { "values": { "env": "staging" } }, "x": 30, "y": 60 },
+    { "id": "deploy-ok", "kind": "approval", "label": "Release approval", "config": { "message": "Release to ${{ nodes.prepare.outputs.env }}?" }, "x": 250, "y": 60 },
+    { "id": "announce", "kind": "notify", "label": "Announce", "config": { "channel": "log", "text": "Released to ${{ nodes.prepare.outputs.env }}" }, "x": 470, "y": 60 },
+    { "id": "alert", "kind": "notify", "label": "Alert on rejection", "config": { "channel": "log", "text": "Release blocked" }, "x": 470, "y": 180 }
+  ],
+  "edges": [
+    { "from": "prepare", "to": "deploy-ok" },
+    { "from": "deploy-ok", "to": "announce" },
+    { "from": "deploy-ok", "to": "alert", "when": "failure" }
+  ]
+}

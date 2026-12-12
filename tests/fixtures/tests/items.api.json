@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "3.0",
+  "test": { "id": "t-items", "name": "Items API - create and list", "type": "api", "objective": "An authenticated client can create an item and see it listed", "tags": ["api"] },
+  "variables": [ { "name": "baseUrl", "type": "string", "source": "environment" } ],
+  "steps": [
+    { "id": "a1", "type": "http_request", "request": { "method": "POST", "url": "{{baseUrl}}/api/token" }, "extract": [ { "name": "token", "path": "$.token", "secret": true } ] },
+    { "id": "a2", "type": "assert", "assertion": { "kind": "status", "expected": 200 } },
+    { "id": "a3", "type": "loop", "times": 2, "steps": [
+      { "id": "a3.1", "type": "http_request", "request": { "method": "POST", "url": "{{baseUrl}}/api/items", "headers": { "authorization": "Bearer {{token}}" }, "body": { "name": "Strike Pack {{loopIndex}}", "price": 9 } } },
+      { "id": "a3.2", "type": "assert", "assertion": { "kind": "status", "expected": 201 } }
+    ] },
+    { "id": "a4", "type": "http_request", "request": { "method": "GET", "url": "{{baseUrl}}/api/items", "headers": { "authorization": "Bearer {{token}}" } } },
+    { "id": "a5", "type": "assert", "assertion": { "kind": "json_path", "path": "$.items[0].name", "expected": "Country Pack" } },
+    { "id": "a6", "type": "assert", "assertion": { "kind": "response_time_lt", "expected": 2000 } }
+  ]
+}

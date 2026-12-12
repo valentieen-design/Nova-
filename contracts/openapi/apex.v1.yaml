@@ -1,0 +1,567 @@
+openapi: 3.1.0
+info:
+  title: APEX Quality Engine API
+  version: 1.2.0-alpha.1 (APEX v5)
+  description: Public REST API. All create/run/trigger operations accept Idempotency-Key. Every response carries X-Correlation-Id.
+servers:
+  - url: https://api.apex.example/v1
+security:
+  - oauth2: []
+  - apiKey: []
+tags:
+  - name: workspace
+  - name: tests
+  - name: runs
+  - name: plans
+  - name: intelligence
+  - name: agent
+  - name: quality
+  - name: governance
+  - name: workflows
+  - name: authoring
+paths:
+  /workspaces:
+    get:
+      tags: [workspace]
+      operationId: listWorkspaces
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Workspace' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [workspace]
+      operationId: createWorkspace
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkspaceCreate' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Workspace' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /applications:
+    get:
+      tags: [workspace]
+      operationId: listApplications
+      parameters: [{ $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/Limit' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationPage' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /tests:
+    post:
+      tags: [tests]
+      operationId: createTest
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TestDefinition' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/TestVersion' } } } }
+        '422': { $ref: '#/components/responses/Validation' }
+        default: { $ref: '#/components/responses/Error' }
+  /tests/{testId}/validate:
+    post:
+      tags: [tests]
+      operationId: validateTest
+      parameters: [{ $ref: '#/components/parameters/TestId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TestDefinition' } } } }
+      responses:
+        '200': { description: Report, content: { application/json: { schema: { $ref: '#/components/schemas/ValidationReport' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /tests/{testId}/runs:
+    post:
+      tags: [runs]
+      operationId: runTest
+      parameters: [{ $ref: '#/components/parameters/TestId' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RunRequest' } } } }
+      responses:
+        '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Run' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /runs/{runId}:
+    get:
+      tags: [runs]
+      operationId: getRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Run' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /runs/{runId}/events:
+    get:
+      tags: [runs]
+      operationId: streamRunEvents
+      description: Server-sent events with resumable sequence (Last-Event-ID). Powers the live debugger.
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: Event stream, content: { text/event-stream: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /runs/{runId}/cancel:
+    post:
+      tags: [runs]
+      operationId: cancelRun
+      description: Idempotent.
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '202': { description: Cancellation requested }
+        default: { $ref: '#/components/responses/Error' }
+  /plans/{planId}/runs:
+    post:
+      tags: [plans]
+      operationId: triggerPlan
+      parameters:
+        - { name: planId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody: { required: false, content: { application/json: { schema: { type: object, properties: { branch: { type: string }, credentialsOverride: { type: string, format: uuid } } } } } }
+      responses:
+        '202': { description: Accepted, content: { application/json: { schema: { type: object, properties: { planRunId: { type: string, format: uuid } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /change-validations:
+    post:
+      tags: [intelligence]
+      operationId: validateChange
+      description: Impact analysis + run selection + gate evaluation for a PR or deployment.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ChangeValidationRequest' } } } }
+      responses:
+        '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/ImpactResult' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /gates/{policyId}/evaluate:
+    post:
+      tags: [intelligence]
+      operationId: evaluateGate
+      parameters: [{ $ref: '#/components/parameters/PolicyId' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: { type: number } } } } }
+      responses:
+        '200': { description: Decision, content: { application/json: { schema: { $ref: '#/components/schemas/GateResult' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /agent-tasks:
+    post:
+      tags: [agent]
+      operationId: createAgentTask
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AgentTaskCreate' } } } }
+      responses:
+        '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/AgentTask' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /agent-tasks/{taskId}/approve:
+    post:
+      tags: [agent]
+      operationId: approveAgentTask
+      description: Human approval required before an agent publishes, deletes or changes test intent.
+      parameters: [{ name: taskId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Approved, content: { application/json: { schema: { $ref: '#/components/schemas/AgentTask' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /environments:
+    post:
+      tags: [workspace]
+      operationId: createEnvironment
+      description: Variable values are write-only; responses list variable names only.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [applicationId, name], properties: { applicationId: { type: string }, name: { type: string }, production: { type: boolean }, variables: { type: object, additionalProperties: { type: string } } } } } } }
+      responses:
+        '201': { description: Created }
+        default: { $ref: '#/components/responses/Error' }
+  /tests/{testId}/versions:
+    get:
+      tags: [tests]
+      operationId: listTestVersions
+      description: Immutable version history with content hashes and agent co-authorship.
+      parameters: [{ $ref: '#/components/parameters/TestId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/TestVersion' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /runs/{runId}/auto-fix:
+    post:
+      tags: [quality]
+      operationId: proposeAutoFix
+      description: Proposes a reviewable patch (JSON + unified diff) from heal evidence. Never applies it.
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: Proposal, content: { application/json: { schema: { $ref: '#/components/schemas/PatchSet' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /heals:
+    get:
+      tags: [quality]
+      operationId: listHeals
+      parameters: [{ name: status, in: query, schema: { type: string, enum: [pending, approved, rejected] } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/HealReview' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /heals/{healId}/approve:
+    post:
+      tags: [quality]
+      operationId: approveHeal
+      description: Requires scope approve. Audited.
+      parameters: [{ $ref: '#/components/parameters/HealId' }]
+      responses:
+        '200': { description: Decided, content: { application/json: { schema: { $ref: '#/components/schemas/HealReview' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /heals/{healId}/reject:
+    post:
+      tags: [quality]
+      operationId: rejectHeal
+      parameters: [{ $ref: '#/components/parameters/HealId' }]
+      responses:
+        '200': { description: Decided, content: { application/json: { schema: { $ref: '#/components/schemas/HealReview' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /gates/{policyId}:
+    put:
+      tags: [quality]
+      operationId: putGatePolicy
+      description: Creates or versions a gate policy (version increments; audited as policy.changed).
+      parameters: [{ $ref: '#/components/parameters/PolicyId' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rules], properties: { rules: { type: array, items: { $ref: '#/components/schemas/GateRule' } } } } } } }
+      responses:
+        '200': { description: Stored, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /findings:
+    get:
+      tags: [quality]
+      operationId: listFindings
+      description: Accessibility (axe-core), passive security and visual findings across runs.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Finding' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /analytics/summary:
+    get:
+      tags: [quality]
+      operationId: analyticsSummary
+      description: Declared-formula metrics (numerator, denominator, formula) and daily trend.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /audit:
+    get:
+      tags: [governance]
+      operationId: getAudit
+      description: Admin only. Hash-chained entries plus a verification result.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { verification: { type: object, properties: { valid: { type: boolean }, brokenAt: { type: integer } } }, items: { type: array, items: { type: object } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /api-keys:
+    post:
+      tags: [governance]
+      operationId: createApiKey
+      description: Admin only. The secret is returned once; only its sha256 is stored.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, workspaceId: { type: [string, 'null'] }, scopes: { type: array, items: { type: string, enum: [read, write, run, approve, admin] } } } } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { id: { type: string }, secret: { type: string }, scopes: { type: array, items: { type: string } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /catalog:
+    get:
+      tags: [authoring]
+      operationId: getCatalog
+      description: Step registry, assertion kinds and workflow node kinds. Drives the visual builders' palettes.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows:
+    get:
+      tags: [workflows]
+      operationId: listWorkflows
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [workflows]
+      operationId: saveWorkflow
+      description: Creates or versions a workflow. When it has a webhook trigger, the signing secret is returned once.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowDefinition' } } } }
+      responses:
+        '200': { description: New version, content: { application/json: { schema: { type: object } } } }
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+        '422': { description: Invalid graph, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/validate:
+    post:
+      tags: [workflows]
+      operationId: validateWorkflow
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowDefinition' } } } }
+      responses:
+        '200': { description: Report, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowValidation' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/{workflowId}:
+    get:
+      tags: [workflows]
+      operationId: getWorkflow
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/{workflowId}/export:
+    get:
+      tags: [workflows]
+      operationId: exportWorkflowCi
+      description: The workflow as a CI pipeline file that runs it with the APEX CLI.
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }, { name: target, in: query, schema: { type: string, enum: [github, gitlab, jenkins, azure, circleci, bitbucket], default: github } }]
+      responses:
+        '200': { description: Pipeline file, content: { text/plain: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflows/{workflowId}/runs:
+    post:
+      tags: [workflows]
+      operationId: runWorkflow
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: false, content: { application/json: { schema: { type: object, properties: { inputs: { type: object } } } } } }
+      responses:
+        '202': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs:
+    get:
+      tags: [workflows]
+      operationId: listWorkflowRuns
+      parameters: [{ name: workflowId, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/WorkflowRun' } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}:
+    get:
+      tags: [workflows]
+      operationId: getWorkflowRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/events:
+    get:
+      tags: [workflows]
+      operationId: streamWorkflowRunEvents
+      description: Server-sent events (workflow.started, node.started, node.retry, node.waiting_approval, node.completed, workflow.completed); resumable with Last-Event-ID.
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: Event stream, content: { text/event-stream: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/junit:
+    get:
+      tags: [workflows]
+      operationId: getWorkflowRunJunit
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '200': { description: JUnit XML, content: { application/xml: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/cancel:
+    post:
+      tags: [workflows]
+      operationId: cancelWorkflowRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }]
+      responses:
+        '202': { description: Cancellation requested, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /workflow-runs/{runId}/approvals/{nodeId}:
+    post:
+      tags: [workflows]
+      operationId: decideWorkflowApproval
+      description: Requires the approve scope. The key that started the run cannot approve it unless it is an admin key (separation of duties).
+      parameters: [{ $ref: '#/components/parameters/RunId' }, { name: nodeId, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [approve], properties: { approve: { type: boolean }, comment: { type: string } } } } } }
+      responses:
+        '200': { description: Decided, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /hooks/workflows/{workflowId}:
+    post:
+      tags: [workflows]
+      operationId: triggerWorkflowWebhook
+      description: Inbound trigger without an API key. Header X-Apex-Signature is t=<unix>,v1=<hex HMAC-SHA256 of "t.body">; 300 s replay window; 1 MB limit. Unknown workflows return 401 like bad signatures.
+      security: []
+      parameters: [{ $ref: '#/components/parameters/WorkflowId' }, { name: X-Apex-Signature, in: header, required: true, schema: { type: string } }]
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '202': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/WorkflowRun' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /authoring/compile:
+    post:
+      tags: [authoring]
+      operationId: compileIntent
+      description: Deterministic plain-language to APEX test compilation, with decisions and lines not understood.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string }, id: { type: string }, name: { type: string }, type: { type: string, enum: [browser, api] } } } } } }
+      responses:
+        '200': { description: Compiled, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /runs/{runId}/triage:
+    get:
+      tags: [intelligence]
+      operationId: triageRun
+      parameters: [{ $ref: '#/components/parameters/RunId' }, { name: project, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: 'Verdict, next step, evidence and Jira/GitHub issue payloads', content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /analytics/quality-scores:
+    get:
+      tags: [quality]
+      operationId: qualityScores
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /requirements:
+    get:
+      tags: [quality]
+      operationId: listRequirements
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [quality]
+      operationId: createRequirement
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [id, title], properties: { id: { type: string }, title: { type: string }, source: { type: string }, priority: { type: string, enum: [high, medium, low] } } } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /traceability:
+    get:
+      tags: [quality]
+      operationId: traceabilityMatrix
+      responses:
+        '200': { description: 'Requirement rows (verified, failing, not_run, uncovered) and coverage', content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /guardrails:
+    get:
+      tags: [governance]
+      operationId: getGuardrails
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [governance]
+      operationId: putGuardrails
+      description: Admin only. Most specific rule wins; block wins ties; unmatched actions need approval.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rules], properties: { rules: { type: array, items: { type: object, required: [action, decision], properties: { action: { type: string }, decision: { type: string, enum: [allow, approval, block] }, scope: { type: object }, reason: { type: string } } } } } } } } }
+      responses:
+        '200': { description: Stored, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /agent-actions:
+    get:
+      tags: [agent]
+      operationId: listAgentActions
+      parameters: [{ name: status, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [agent]
+      operationId: submitAgentAction
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action, agentId], properties: { action: { type: string }, agentId: { type: string }, summary: { type: string }, environment: { type: string }, payload: { type: object } } } } } }
+      responses:
+        '200': { description: Allowed and executed, content: { application/json: { schema: { type: object } } } }
+        '202': { description: Queued for human approval, content: { application/json: { schema: { type: object } } } }
+        '403': { description: Blocked by guardrails, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /agent-actions/{actionId}/{decision}:
+    post:
+      tags: [agent]
+      operationId: decideAgentAction
+      description: Requires the approve scope; the requesting agent can never approve its own action.
+      parameters: [{ name: actionId, in: path, required: true, schema: { type: string } }, { name: decision, in: path, required: true, schema: { type: string, enum: [approve, reject] } }]
+      responses:
+        '200': { description: Decided, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      flows: { authorizationCode: { authorizationUrl: https://auth.apex.example/authorize, tokenUrl: https://auth.apex.example/token, scopes: { 'tests:read': read tests, 'tests:write': write tests, 'runs:execute': execute runs, 'agent:write': create agent tasks } } }
+    apiKey: { type: apiKey, in: header, name: X-Api-Key }
+  parameters:
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: false, schema: { type: string, maxLength: 128 } }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    TestId: { name: testId, in: path, required: true, schema: { type: string } }
+    RunId: { name: runId, in: path, required: true, schema: { type: string } }
+    HealId: { name: healId, in: path, required: true, schema: { type: string } }
+    PolicyId: { name: policyId, in: path, required: true, schema: { type: string } }
+    WorkflowId: { name: workflowId, in: path, required: true, schema: { type: string } }
+  responses:
+    Error: { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    Validation: { description: Invalid definition, content: { application/json: { schema: { $ref: '#/components/schemas/ValidationReport' } } } }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      description: Flat envelope (v4 aligns the contract with the implementation and the v3 text, section 15).
+      required: [code, message, retryable, correlationId]
+      properties:
+        code: { type: string, examples: [validation_failed, forbidden, rate_limited] }
+        message: { type: string }
+        retryable: { type: boolean }
+        details: { description: Code-specific detail, e.g. a ValidationReport for validation_failed }
+        correlationId: { type: string }
+    WorkspaceCreate: { type: object, required: [name, region], properties: { name: { type: string }, region: { type: string } } }
+    Workspace: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string }, region: { type: string }, defaultBranch: { type: string, default: main } } }
+    Application: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string }, appType: { type: string, enum: [web, mobile, api, ai, hybrid] } } }
+    ApplicationPage: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Application' } }, nextCursor: { type: [string, 'null'] } } }
+    LocatorSpec:
+      type: object
+      required: [strategy]
+      properties:
+        strategy: { type: string, enum: [role, label, placeholder, test_id, text, css, xpath] }
+        frame: { type: string, description: CSS selector of the iframe scoping this locator }
+        role: { type: string }
+        name: { type: string }
+        value: { type: string }
+        fallbacks: { type: array, items: { $ref: '#/components/schemas/LocatorSpec' } }
+    Step:
+      type: object
+      required: [id, type]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        target: { type: string }
+        locator: { $ref: '#/components/schemas/LocatorSpec' }
+        value: { type: string }
+        timeoutMs: { type: integer, minimum: 0, maximum: 300000 }
+        healing: { type: string, enum: [allow, review, strict] }
+        steps: { type: array, items: { $ref: '#/components/schemas/Step' } }
+    TestDefinition:
+      type: object
+      required: [schemaVersion, test, steps]
+      properties:
+        schemaVersion: { type: string, enum: ['3.0', '4.0'] }
+        test:
+          type: object
+          required: [id, name, type, objective]
+          properties: { id: { type: string }, name: { type: string }, type: { type: string }, objective: { type: string, minLength: 1 }, tags: { type: array, items: { type: string } } }
+        steps: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Step' } }
+    TestVersion: { type: object, properties: { id: { type: string, format: uuid }, versionNo: { type: integer }, contentHash: { type: string }, authoredByAgent: { type: boolean } } }
+    ValidationReport:
+      type: object
+      properties:
+        valid: { type: boolean }
+        stepCount: { type: integer }
+        contentHash: { type: string }
+        issues: { type: array, items: { type: object, properties: { stepId: { type: string }, code: { type: string }, message: { type: string } } } }
+    RunRequest: { type: object, required: [environmentId], properties: { environmentId: { type: string, format: uuid }, branch: { type: string }, mode: { type: string, enum: [cloud, ci, local], default: cloud } } }
+    Run:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [CREATED, VALIDATING, QUEUED, ADMITTED, PROVISIONING, RUNNING, COLLECTING, PROCESSING, PASSED, FAILED, ERROR, CANCELLED, TIMED_OUT, NEEDS_REVIEW] }
+        failureClass: { type: [string, 'null'], enum: [app_regression, test_defect, environment, infrastructure, flaky, unknown, null] }
+        testVersionId: { type: string, format: uuid }
+        runnerImage: { type: string }
+    ChangeValidationRequest: { type: object, required: [applicationId, changedFiles], properties: { applicationId: { type: string, format: uuid }, changedFiles: { type: array, items: { type: string } }, budgetMs: { type: integer }, pullRequestUrl: { type: string, format: uri } } }
+    ImpactResult:
+      type: object
+      properties:
+        impacted: { type: array, items: { type: object, properties: { testId: { type: string }, score: { type: number }, via: { type: array, items: { type: string } } } } }
+        uncovered: { type: array, items: { type: string } }
+        selectedDurationMs: { type: integer }
+    GateResult: { type: object, properties: { decision: { type: string, enum: [pass, warn, block] }, policy: { type: string }, version: { type: integer }, rules: { type: array, items: { type: object } } } }
+    AgentTaskCreate: { type: object, required: [agentType, objective], properties: { agentType: { type: string, enum: [authoring, edit, triage, impact, healing, coverage_gap, advisor] }, objective: { type: string }, applicationId: { type: string, format: uuid }, source: { type: string, enum: [ui, chat, cli, mcp, jira, slack, schedule] } } }
+    AgentTask: { type: object, properties: { id: { type: string, format: uuid }, state: { type: string }, plan: { type: object }, requiresApproval: { type: boolean } } }
+    HealReview: { type: object, properties: { id: { type: string }, runId: { type: string }, testId: { type: string }, stepId: { type: string }, status: { type: string, enum: [pending, approved, rejected] }, healed: { type: object }, decidedBy: { type: string } } }
+    GateRule: { type: object, required: [id, metric, op, threshold, blocking], properties: { id: { type: string }, metric: { type: string }, op: { type: string, enum: ['<=', '>=', '=='] }, threshold: { type: number }, blocking: { type: boolean } } }
+    Finding: { type: object, properties: { kind: { type: string, enum: [a11y, security, visual, performance] }, ruleId: { type: string }, severity: { type: string, enum: [critical, serious, moderate, minor, info] }, message: { type: string }, target: { type: string }, stepId: { type: string }, runId: { type: string } } }
+    PatchSet: { type: object, properties: { testId: { type: string }, baseHash: { type: string }, proposedHash: { type: string }, requiresApproval: { const: true }, diff: { type: string }, proposals: { type: array, items: { type: object } }, proposedDefinition: { type: object } } }
+    WorkflowDefinition:
+      type: object
+      required: [schemaVersion, id, name, triggers, nodes, edges]
+      properties:
+        schemaVersion: { const: '1.0' }
+        id: { type: string }
+        name: { type: string }
+        concurrency: { type: integer, minimum: 1, maximum: 64 }
+        triggers: { type: array, items: { type: object, required: [type], properties: { type: { type: string, enum: [manual, schedule, webhook, push, pull_request] }, cron: { type: string }, branches: { type: array, items: { type: string } } } } }
+        nodes: { type: array, maxItems: 200, items: { type: object, required: [id, kind], properties: { id: { type: string }, kind: { type: string, enum: [run_test, run_plan, impact, gate, approval, notify, http, condition, delay, set] }, label: { type: string }, config: { type: object }, retries: { type: integer, minimum: 0, maximum: 5 }, timeoutMs: { type: integer }, continueOnError: { type: boolean }, x: { type: number }, y: { type: number } } } }
+        edges: { type: array, items: { type: object, required: [from, to], properties: { from: { type: string }, to: { type: string }, when: { type: string, enum: [success, failure, always] } } } }
+    WorkflowValidation: { type: object, properties: { valid: { type: boolean }, order: { type: array, items: { type: string } }, issues: { type: array, items: { type: object, properties: { code: { type: string }, message: { type: string }, nodeId: { type: string } } } } } }
+    WorkflowRun:
+      type: object
+      properties:
+        id: { type: string }
+        workflowId: { type: string }
+        version: { type: integer }
+        status: { type: string, enum: [running, succeeded, failed, cancelled] }
+        trigger: { type: string }
+        nodes: { type: object, additionalProperties: { type: object } }
+        pendingApprovals: { type: array, items: { type: object, properties: { nodeId: { type: string }, message: { type: string } } } }

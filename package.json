@@ -1,0 +1,28 @@
+{
+  "name": "apex-quality-engine",
+  "version": "5.0.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "description": "APEX Quality Engine v4: agentic, self-healing, multi-modality quality engineering platform",
+  "bin": {
+    "apex": "apps/cli/src/apex.ts"
+  },
+  "scripts": {
+    "test": "node --test tests/unit/*.test.ts",
+    "test:integration": "node --test tests/integration/*.test.ts",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.test.ts",
+    "test:all": "npm test && npm run test:integration && npm run test:e2e",
+    "apex": "node apps/cli/src/apex.ts",
+    "serve": "node apps/cli/src/apex.ts serve"
+  },
+  "dependencies": {
+    "axe-core": "^4.14.1",
+    "pg": "^8.23.1",
+    "playwright-core": "^1",
+    "pngjs": "^7.0.0",
+    "yaml": "^2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}
